@@ -3,3 +3,7 @@ build/
 local.properties
 *.iml
 .idea/
+
+# pasirašymo raktai — niekada į repozitoriją
+*.keystore
+*.jks
