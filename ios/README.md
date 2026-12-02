@@ -72,3 +72,4 @@ Jei `xtool install` rašo `muxError` – žr. https://github.com/xtool-org/xtool
 - STOP signalas: garsas, vibracija, pranešimas užrakintame ekrane
 
 Grįžus į programėlę po >15 s fone parodoma diagnostika („Fone … s: puslapis veikė …“) – pagal ją matome, ar iOS neužmigdo ryšio.
+
