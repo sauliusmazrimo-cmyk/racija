@@ -1,0 +1,102 @@
+name: iOS programa
+
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Įrankiai
+        run: |
+          xcodebuild -version
+          brew install xtool-org/tap/xtool xcodegen
+
+      # 1) Nepasirašyta .ipa (xtool install – nemokamam Apple ID) + kompiliavimo patikra
+      - name: Kompiliuoti (xtool)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          if ! xtool dev build --ipa --configuration release 2>&1 | tee build.log; then
+            grep -E "error:" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
+          IPA=$(find . -name "*.ipa" -newer Package.swift | head -1)
+          cp "$IPA" ../311VoiceCH.ipa
+          echo "{\"build\":\"${{ github.run_number }}\",\"commit\":\"${GITHUB_SHA::7}\"}" > ../ios.json
+
+      - name: Įkelti .ipa į Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-latest
+          target_commitish: ${{ github.sha }}
+          name: 311 VoiceCH iPhone
+          make_latest: false
+          prerelease: true
+          overwrite_files: true
+          files: |
+            311VoiceCH.ipa
+            ios.json
+          body: |
+            311 VoiceCH iPhone programėlė (build ${{ github.run_number }}), nepasirašyta.
+            Su mokama Apple paskyra programėlė keliauja į TestFlight automatiškai.
+
+      # 2) TestFlight – tik kai GitHub Secrets yra App Store Connect API raktas
+      - name: Xcode projektas (XcodeGen)
+        working-directory: ios
+        run: |
+          mkdir -p build ~/.appstoreconnect/private_keys
+          if [ -n "$ASC_KEY_ID" ]; then printf '%s' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8; fi
+          python3 - <<'PY'
+          import plistlib
+          p = plistlib.load(open('Info.plist', 'rb'))
+          p.update({
+            'CFBundleExecutable': '$(EXECUTABLE_NAME)',
+            'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
+            'CFBundleName': '$(PRODUCT_NAME)',
+            'CFBundlePackageType': 'APPL',
+            'CFBundleShortVersionString': '$(MARKETING_VERSION)',
+            'CFBundleVersion': '$(CURRENT_PROJECT_VERSION)',
+            'LSRequiresIPhoneOS': True,
+            'UILaunchScreen': {},
+          })
+          plistlib.dump(p, open('build/Info.plist', 'wb'))
+          PY
+          xcodegen generate
+
+      - name: Xcode patikra (be parašo, kol nėra Apple rakto)
+        if: env.ASC_KEY_ID == '' || env.APPLE_TEAM_ID == ''
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build -project VoiceCH.xcodeproj -scheme VoiceCH -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO 2>&1 | tee xc.log \
+            || { grep -E "error:" xc.log | sort -u | head -30 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+
+      - name: TestFlight – kompiliuoti, pasirašyti, įkelti
+        if: env.ASC_KEY_ID != '' && env.APPLE_TEAM_ID != ''
+        working-directory: ios
+        run: |
+          set -o pipefail
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+          xcodebuild archive -project VoiceCH.xcodeproj -scheme VoiceCH -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/VoiceCH.xcarchive \
+            DEVELOPMENT_TEAM=$APPLE_TEAM_ID CURRENT_PROJECT_VERSION=${{ github.run_number }} $AUTH 2>&1 | tee archive.log \
+            || { grep -E "error:" archive.log | sort -u | head -30 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" ExportOptions.plist
+          xcodebuild -exportArchive -archivePath build/VoiceCH.xcarchive -exportOptionsPlist ExportOptions.plist \
+            -exportPath build/export $AUTH 2>&1 | tee export.log \
+            || { grep -E "error:|Error" export.log | sort -u | head -30 | while IFS= read -r l; do echo "::error::$l"; done; exit 1; }
+          echo "::notice::Build ${{ github.run_number }} įkeltas į TestFlight"

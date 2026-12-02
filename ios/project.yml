@@ -1,0 +1,25 @@
+# Xcode projektas TestFlight'ui (generuoja XcodeGen GitHub Actions'e).
+# Kasdieniam darbui be mokamos paskyros naudojamas xtool (Package.swift + xtool.yml).
+name: VoiceCH
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  VoiceCH:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/VoiceCH
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: lt.voicech311
+        PRODUCT_NAME: VoiceCH
+        INFOPLIST_FILE: build/Info.plist
+        CODE_SIGN_ENTITLEMENTS: VoiceCH.entitlements
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        ENABLE_BITCODE: "NO"

@@ -447,6 +447,8 @@ function linToMu(s){
 }
 
 // ---------- garsas ----------
+// iPhone programėlėje mikrofoną valdo pati programėlė (veikia ir užrakinus ekraną)
+const IOS_APP = !!(window.Native311 && Native311.platform && Native311.platform()==='ios');
 let ctx=null, stream=null, gainOut=null, talking=false, playHead=0, dsPos=0;
 let proc=null, micSrc=null, micChain=null, recBuf=null;
 let noisy = store.get('vc_noisy','0')==='1';   // triukšmingos aplinkos režimas
@@ -459,6 +461,7 @@ async function initAudio(){
     const mute = ctx.createGain(); mute.gain.value=0;
     proc.connect(mute); mute.connect(ctx.destination);
     proc.onaudioprocess = e => {
+      if (stream && stream.native) return;
       const live = talking && ws && ws.readyState===1;
       if (!recBuf && !live) return;
       const out = encode(e.inputBuffer.getChannelData(0));
@@ -475,6 +478,7 @@ async function openMic(){
   await initAudio();
   clearTimeout(micIdle);
   if (stream) return;
+  if (IOS_APP){ stream={native:true}; Native311.micStart(noisy); return; }
   if (micOpening) return micOpening;
   micOpening = (async()=>{
     // triukšme: be automatinio garsumo kėlimo (šūviai nesustiprinami) + ribotuvas smūginiams garsams
@@ -496,14 +500,23 @@ async function openMic(){
 function closeMic(force){
   clearTimeout(micIdle);
   if (!force && (talking || recBuf || ptt.classList.contains('down'))) return;
-  if (stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+  if (stream){ if (stream.native) Native311.micStop(); else stream.getTracks().forEach(t=>t.stop()); stream=null; }
   try{ micSrc && micSrc.disconnect(); }catch{}
   try{ micChain && micChain._out.disconnect(); }catch{}
   micSrc=null; micChain=null;
   if (window.Native311 && Native311.audioIdle) setTimeout(()=>{ try{ Native311.audioIdle(); }catch{} }, 300);
 }
 function closeMicSoon(ms=1200){ clearTimeout(micIdle); micIdle=setTimeout(()=>closeMic(false), ms); }
-async function restartMic(){ closeMic(true); }  // kitą kartą atsidarys su naujais nustatymais
+async function restartMic(){ closeMic(true); }
+// iPhone: Push to Talk raktas (serveris pažadins telefoną, kai kanale kas nors kalbės)
+let pttTok = null;
+window.nativePttToken = tok => { pttTok = tok; if (cur && ws && ws.readyState===1) wsSend({t:'pttReg', token:tok, dev:Native311.deviceId()}); };
+// iPhone: mikrofono gabalai (mu-law, base64) iš programėlės
+window.nativeMic = b64 => {
+  if (!stream || !stream.native) return;
+  const out = Uint8Array.from(atob(b64), c=>c.charCodeAt(0));
+  if (recBuf) recBuf.push(out); else if (talking && ws && ws.readyState===1) sendAudio(out);
+};  // kitą kartą atsidarys su naujais nustatymais
 document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='hidden' && !talking && !recBuf) closeMic(true); });
 function encode(input){
   const ratio = ctx.sampleRate / RATE, out = [];
@@ -649,6 +662,10 @@ async function handleMsg(ev){
       const viaAdmin = !!src.viaAdmin;
       cur = { name:m.channel, pw, viaAdmin, owner:m.owner, ticket:m.ticket, public:!!m.public, e2:!!m.e2ee, key:null };
       if (cur.e2 && pw!=null){ try{ cur.key = (await E2.derive(cur.name, pw)).key; }catch{} }
+      if (IOS_APP && !viaAdmin){   // iPhone: Push to Talk kanalas + duomenys foniniam ryšiui
+        try{ Native311.pttJoin(JSON.stringify({ch:cur.name, join:joinMsg(cur), pw:cur.pw, e2:!!cur.e2})); }catch{}
+        if (pttTok) wsSend({t:'pttReg', token:pttTok, dev:Native311.deviceId()});
+      }
       me.owner = m.owner; me.admin = m.admin;
       upsertSaved({ name:m.channel, pw, viaAdmin, owner:m.owner, e2:!!m.e2ee, last:Date.now() });
       await decItems(m.history); m.meet = await decMeet(m.meet); m.locs = await decLocs(m.locs);
@@ -1106,7 +1123,8 @@ function enterChannelUI(history){
   renderHistEmpty();
   keepAwake();
 }
-$('backBtn').onclick = () => { setTimerState(null); setLic(null); pauseSharing(); closeMap(); setLocs([]); setMeet(null); if (talking) stopTalk(true); wsSend({t:'leave'}); cur=null; wantOpen=false; if(ws) ws.close(); showList(); };
+$('backBtn').onclick = () => { if (IOS_APP){ if (pttTok) wsSend({t:'pttReg', token:pttTok, off:true}); try{ Native311.pttLeave(); }catch{} }
+  setTimerState(null); setLic(null); pauseSharing(); closeMap(); setLocs([]); setMeet(null); if (talking) stopTalk(true); wsSend({t:'leave'}); cur=null; wantOpen=false; if(ws) ws.close(); showList(); };
 
 function renderChSub(){
   $('chSub').textContent = (cur.e2?'🔐 ':'') + (cur.viaAdmin?'🛡️ admin · ':cur.owner?'👑 kūrėjas · ':'') + myName;
@@ -2311,7 +2329,8 @@ function renderMeshModal(){
   const list = devs===null
     ? `<p class="muted">Reikia leidimo naudoti Bluetooth.</p><button class="btn" id="mPerm">Leisti Bluetooth</button>`
     : devs.length===0
-      ? `<p class="muted">Nėra suporuotų įrenginių. Suporuok Meshtastic mazgą telefono Bluetooth nustatymuose. PIN kodas rodomas mazgo ekrane arba numatytas <b>123456</b>.</p>`
+      ? (IOS_APP ? `<p class="muted">🔎 Ieškoma Meshtastic mazgų… Įjunk mazgą šalia telefono. Jungiantis iPhone paprašys PIN kodo (rodomas mazgo ekrane arba numatytas <b>123456</b>).</p>`
+        : `<p class="muted">Nėra suporuotų įrenginių. Suporuok Meshtastic mazgą telefono Bluetooth nustatymuose. PIN kodas rodomas mazgo ekrane arba numatytas <b>123456</b>.</p>`)
       : devs.sort((a,b)=>b.mesh-a.mesh).map(d=>`<button class="menuItem meshDev" data-a="${esc(d.address)}">${d.address===st.address?'✅':(d.mesh?'📡':'🔵')}<span>${esc(d.name)}<small>${esc(d.address)}${d.mesh?' · Meshtastic':''}</small></span></button>`).join('');
   $('modalBox').innerHTML = `<div id="meshModalMark"></div><h2>📡 LoRa (Meshtastic)</h2>
     <div class="meshCard ${ok?'ok':''}" style="margin-bottom:14px"><span class="mi">📡</span><span class="mt"><b>${esc(MESH_LABEL[st.state]||st.state)}</b><small>${esc(st.name||'Įrenginys nepasirinktas')}</small></span></div>
@@ -2428,7 +2447,7 @@ if (NATIVE){ setTimeout(hudRefresh, 900); setInterval(hudRefresh, 4000); setInte
 // ---------- programėlės atnaujinimai ----------
 let updInfo=null;
 async function checkUpdate(){
-  if (!NATIVE) return;
+  if (!NATIVE || IOS_APP) return;
   let mine=0; try{ mine=parseInt(String(Native311.version()).split('.').pop())||0; }catch{}
   try{
     const r = await (await fetch('/version',{cache:'no-store'})).json();

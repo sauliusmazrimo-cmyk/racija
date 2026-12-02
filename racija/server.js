@@ -7,6 +7,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const apns = require('./apns');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
@@ -189,7 +190,7 @@ function broadcast(name, obj, except) {
 function presence(name) {
   const c = live.get(name); const ch = db.channels[name];
   if (!c || !ch) return;
-  const users = [...c.clients].map(w => ({ id: w.id, name: w.user, owner: isOwner(w, ch) || !!w.isAdmin }));
+  const users = [...c.clients].filter(w => !w.listener).map(w => ({ id: w.id, name: w.user, owner: isOwner(w, ch) || !!w.isAdmin }));
   const talker = c.talker ? c.talker.user : null;
   for (const w of c.clients) send(w, { t: 'presence', users, talker, me: { id: w.id, owner: canManage(w), admin: !!w.isAdmin } });
 }
@@ -229,7 +230,7 @@ function leave(ws) {
 
 function uniqueName(ws, name) {
   const c = live.get(name); if (!c) return;
-  const taken = new Set([...c.clients].filter(w => w !== ws).map(w => w.user.toLowerCase()));
+  const taken = new Set([...c.clients].filter(w => w !== ws && !w.listener).map(w => w.user.toLowerCase()));
   if (!taken.has(ws.user.toLowerCase())) return;
   let i = 2; while (taken.has(`${ws.user} (${i})`.toLowerCase())) i++;
   ws.user = `${ws.user} (${i})`;
@@ -335,7 +336,7 @@ function pushHist(ch, item) {
 
 function attach(ws, name) {
   leave(ws);
-  uniqueName(ws, name);
+  if (!ws.listener) uniqueName(ws, name);
   ws.chan = name;
   ws.ticket = crypto.randomBytes(16).toString('hex');
   tickets.set(ws.ticket, { chan: name, until: Infinity });
@@ -346,6 +347,47 @@ function attach(ws, name) {
     history: shut ? [] : chn.history, timer: shut ? null : timerView(chn), timerCode: !!chn.timerCode, meet: shut ? null : (chn.meet || null),
     now: Date.now(), locId: locId(ws), locs: shut ? [] : locList(rt(name)), reports: shut ? [] : repList(chn), lic });
   presence(name);
+  // iPhone pabudo nuo Push to Talk – atsiunčiam jau prasidėjusio kalbėjimo pradžią
+  const lc = rt(name);
+  if (ws.listener && lc.talker && lc.current) {
+    send(ws, { t: 'start', from: lc.current.from, id: lc.current.id, cmd: lc.current.cmd });
+    const frames = chn.e2ee ? lc.current.chunks.filter((_, i) => i % 2 === 1) : lc.current.chunks;
+    for (const f of frames) if (ws.readyState === 1) ws.send(f, { binary: true });
+  }
+}
+
+// ---------- iPhone Push to Talk ----------
+const PTT_MAX = 100;
+function pttRegister(ws, ch, m) {
+  const tok = String(m.token || '').toLowerCase();
+  if (!/^[0-9a-f]{32,200}$/.test(tok)) return;
+  const dev = String(m.dev || '').slice(0, 80);
+  // vienas įrenginys – vienas kanalas: pašalinam senas registracijas
+  for (const c of Object.values(db.channels)) {
+    if (!c.ptt) continue;
+    for (const [k, v] of Object.entries(c.ptt)) if (k === tok || (dev && v.dev === dev)) delete c.ptt[k];
+    if (!Object.keys(c.ptt).length) delete c.ptt;
+  }
+  if (!m.off) {
+    ch.ptt = ch.ptt || {};
+    ch.ptt[tok] = { user: ws.user, dev, ts: Date.now() };
+    const keys = Object.keys(ch.ptt);
+    if (keys.length > PTT_MAX) keys.sort((a, b) => ch.ptt[a].ts - ch.ptt[b].ts).slice(0, keys.length - PTT_MAX).forEach(k => delete ch.ptt[k]);
+    ws.pttToken = tok;
+  } else if (ws.pttToken === tok) ws.pttToken = null;
+  saveDb();
+}
+function pttNotify(name, from, except) {
+  const ch = db.channels[name];
+  if (!apns.enabled || !ch || !ch.ptt) return;
+  for (const [tok, v] of Object.entries(ch.ptt)) {
+    if (tok === except) continue;
+    apns.sendPtt(tok, { aps: {}, activeSpeaker: from, ch: name }).then(r => {
+      if (!r.ok && (r.status === 410 || r.reason === 'BadDeviceToken' || r.reason === 'Unregistered' || r.reason === 'DeviceTokenNotForTopic')) {
+        if (ch.ptt && ch.ptt[tok]) { delete ch.ptt[tok]; saveDb(); }
+      } else if (!r.ok) console.warn('APNs', r.status, r.reason, v.user);
+    });
+  }
 }
 
 function deleteChannel(name) {
@@ -439,11 +481,15 @@ wss.on('connection', (ws, req) => {
         if (!checkPw(m.password || '', c)) return failAuth(ws, 'badpass', 'Neteisingas slaptažodis');
         ws.fails = 0;
         const ls = licStatus(name), lc = live.get(name);
-        if (!ws.isAdmin && ls.kind === 'lic' && ls.maxUsers && lc && [...lc.clients].filter(w => w !== ws && !w.isAdmin).length >= ls.maxUsers)
+        if (!ws.isAdmin && !m.listen && ls.kind === 'lic' && ls.maxUsers && lc && [...lc.clients].filter(w => w !== ws && !w.isAdmin && !w.listener).length >= ls.maxUsers)
           return err(ws, 'full', `Grupė pilna: licencija leidžia ${ls.maxUsers} prisijungusius vienu metu`);
         setUser(ws, m);
+        ws.listener = !!m.listen;   // iPhone fone: nematomas narių sąraše
         return attach(ws, name);
       }
+      case 'pttReg':
+        if (!ch) return;
+        return pttRegister(ws, ch, m);
       case 'leave':
         return leave(ws);
 
@@ -568,6 +614,7 @@ wss.on('connection', (ws, req) => {
         c.timer = setTimeout(() => endTalk(ws, true), MAX_TALK_MS);
         send(ws, { t: 'granted', id: c.current.id });
         broadcast(ws.chan, { t: 'start', from: ws.user, id: c.current.id, cmd }, ws);
+        pttNotify(ws.chan, ws.user, ws.pttToken);
         return presence(ws.chan);
       }
 
