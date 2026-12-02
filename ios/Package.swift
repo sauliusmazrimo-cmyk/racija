@@ -6,7 +6,6 @@ let package = Package(
     name: "VoiceCH",
     platforms: [
         .iOS(.v16),
-        .macOS(.v14),
     ],
     products: [
         // xtool projekte turi būti lygiai vienas library produktas – pati programėlė

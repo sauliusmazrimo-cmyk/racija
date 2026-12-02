@@ -29,6 +29,8 @@ enum AudioSessionCfg {
 
     /// WebKit kartais pakeičia kategoriją – grąžinam savąją.
     static func reassert() {
+        // fone su Push to Talk garso sesiją valdo iOS – neliečiam
+        if PTT.shared.joinedUUID != nil && UIApplication.shared.applicationState != .active { return }
         let s = AVAudioSession.sharedInstance()
         if s.category != .playAndRecord {
             Core.shared.log("Kategorija buvo \(s.category.rawValue) – atstatoma")
@@ -40,7 +42,7 @@ enum AudioSessionCfg {
 
 /// Mikrofonas: 16 kHz, G.711 mu-law (kaip naršyklės versijoje), siunčiama į puslapį base64 gabalais.
 final class Mic {
-    var onFrame: ((String) -> Void)?
+    var onFrame: ((Data) -> Void)?
     var onError: ((String) -> Void)?
 
     private let engine = AVAudioEngine()
@@ -116,7 +118,7 @@ final class Mic {
             let n = min(1024, pending.count)
             let chunk = Data(pending.prefix(n))
             pending.removeFirst(n)
-            onFrame?(chunk.base64EncodedString())
+            onFrame?(chunk)
         }
     }
 

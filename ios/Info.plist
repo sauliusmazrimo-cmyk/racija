@@ -13,6 +13,7 @@
         <string>audio</string>
         <string>bluetooth-central</string>
         <string>location</string>
+        <string>push-to-talk</string>
     </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Mikrofonas reikalingas kalbėti racija.</string>

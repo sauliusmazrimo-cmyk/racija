@@ -15,6 +15,7 @@ final class Core: NSObject, UNUserNotificationCenterDelegate {
     let keep = KeepAlive()
     let loc = Location()
     let alarm = Alarm()
+    let voice = NativeVoice()
     lazy var mesh = MeshLink()
     lazy var hud = HudLink()
 
@@ -38,7 +39,12 @@ final class Core: NSObject, UNUserNotificationCenterDelegate {
         mesh.onStatus = { [weak self] in self?.js("window.nativeMeshStatus&&nativeMeshStatus()") }
         hud.onStatus = { [weak self] in self?.js("window.nativeHudStatus&&nativeHudStatus()") }
         hud.onButton = { [weak self] down in self?.ptt(down ? "down" : "up") }
-        mic.onFrame = { [weak self] b64 in self?.js("window.nativeMic&&nativeMic('\(b64)')") }
+        mic.onFrame = { [weak self] d in
+            guard let self = self else { return }
+            if self.voice.transmitting { self.voice.sendAudio(d) }
+            else { self.js("window.nativeMic&&nativeMic('\(d.base64EncodedString())')") }
+        }
+        PTT.shared.setup()
         mic.onError = { [weak self] msg in
             self?.log("Mikrofonas: \(msg)")
             self?.js("window.nativeUpdateStatus&&nativeUpdateStatus(\(Core.q("Mikrofonas: " + msg)))")
@@ -139,6 +145,13 @@ final class Core: NSObject, UNUserNotificationCenterDelegate {
         case "geoWatch": loc.setWatch(bool(a, 0))
         case "geoOnce": loc.once()
         case "log": log(str(a, 0))
+        case "pttJoin":
+            voice.setCreds(json: str(a, 0))
+            if let ch = voice.creds?.ch { PTT.shared.join(ch) }
+            if let t = PTT.shared.token { js("window.nativePttToken&&nativePttToken('\(t)')") }
+        case "pttLeave":
+            PTT.shared.leave()
+            voice.clearCreds()
         default: log("Nežinomas kvietimas: \(m)")
         }
     }
@@ -147,8 +160,39 @@ final class Core: NSObject, UNUserNotificationCenterDelegate {
         guard !s.isEmpty, s != status else { return }
         status = s
         let inChannel = s.hasPrefix("#")
-        keep.set(active: inChannel)
+        keep.set(active: inChannel && PTT.shared.joinedUUID == nil)
         RemotePTT.shared.update(status: s, active: inChannel)
+    }
+
+    // MARK: - Push to Talk
+    /// Ar puslapis gyvas (siunčia gyvybės ženklą kas sekundę)
+    var pageAlive: Bool { Date().timeIntervalSince(lastBeat) < 2.5 }
+
+    func pttChanged() {
+        keep.set(active: status.hasPrefix("#") && PTT.shared.joinedUUID == nil)
+    }
+
+    /// Sisteminis PTT mygtukas (užrakintas ekranas, Dynamic Island, ausinės)
+    func systemTx(begin: Bool) {
+        if pageAlive && !voice.wantTx {
+            ptt(begin ? "down" : "up")
+        } else if begin {
+            log("Kalbama per foninį ryšį")
+            voice.startTx()
+        } else {
+            voice.stopTx()
+        }
+    }
+
+    func pttAudio(active: Bool) {
+        log("PTT garsas: \(active ? "įjungtas" : "išjungtas")")
+        if active, voice.transmitting, !mic.running { mic.start(noisy: false) }
+        if !active { if voice.wantTx { voice.stopTx() }; voice.player.stop() }
+    }
+
+    func remoteTalkPush(from: String) {
+        log("Pabudimas: kalba \(from)")
+        if !pageAlive { voice.connect() }
     }
 
     // MARK: - LoRa žinutės
@@ -204,7 +248,10 @@ final class Core: NSObject, UNUserNotificationCenterDelegate {
             log(msg)
             if total > 15 { js("window.nativeUpdateStatus&&nativeUpdateStatus(\(Core.q(msg)))") }
         }
-        if active { AudioSessionCfg.reassert() }
+        if active {
+            AudioSessionCfg.reassert()
+            if voice.active && !voice.wantTx { voice.disconnect(); PTT.shared.setRemote(nil) }
+        }
     }
 
     private func diagText() -> String {
