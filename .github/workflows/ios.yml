@@ -1,0 +1,51 @@
+name: iOS programa
+
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Įrankiai
+        run: |
+          xcodebuild -version
+          swift --version
+          brew install xtool-org/tap/xtool
+          xtool --version || true
+
+      - name: Kompiliuoti (be parašo – pasirašoma jūsų kompiuteryje per xtool install)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          if ! xtool dev build --ipa --configuration release 2>&1 | tee build.log; then
+            grep -E "error:|Error" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
+          IPA=$(find . -name "*.ipa" -newer Package.swift | head -1)
+          echo "IPA: $IPA"
+          cp "$IPA" ../311VoiceCH.ipa
+          echo "{\"build\":\"${{ github.run_number }}\",\"commit\":\"${GITHUB_SHA::7}\"}" > ../ios.json
+
+      - name: Įkelti į Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-latest
+          target_commitish: ${{ github.sha }}
+          name: 311 VoiceCH iPhone
+          make_latest: false
+          prerelease: true
+          overwrite_files: true
+          files: |
+            311VoiceCH.ipa
+            ios.json
+          body: |
+            311 VoiceCH iPhone programėlė (build ${{ github.run_number }}), nepasirašyta.
+            Įdiegti iš kompiuterio: `xtool install 311VoiceCH.ipa` (žr. ios/README.md).
