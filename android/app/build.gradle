@@ -16,11 +16,13 @@ android {
 
     signingConfigs {
         // pastovus raktas, kad atnaujinimai įsidiegtų ant senos versijos
+        // raktas ir slaptažodis ateina iš GitHub Secrets (žr. .github/workflows/android.yml),
+        // lokaliai — iš aplinkos kintamųjų; repozitorijoje jų nėra
         fixed {
-            storeFile file('voicech311.keystore')
-            storePassword 'voicech311'
-            keyAlias 'voicech311'
-            keyPassword 'voicech311'
+            storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: 'release.keystore')
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'voicech311'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
         }
     }
     buildTypes {

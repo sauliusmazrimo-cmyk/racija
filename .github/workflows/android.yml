@@ -29,9 +29,22 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Pasirašymo raktas iš Secrets
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KS" ]; then echo "Trūksta ANDROID_KEYSTORE_BASE64 secret"; exit 1; fi
+          echo "$KS" | base64 -d > android/app/release.keystore
+
       - name: Kompiliuoti APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Ištrinti raktą
+        if: always()
+        run: rm -f android/app/release.keystore
 
       - name: Paruošti failus
         run: |
